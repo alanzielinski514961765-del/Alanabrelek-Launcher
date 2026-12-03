@@ -13,7 +13,7 @@ class MojLauncher(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Mój Launcher MC (Non-Premium)")
+        self.title("Alanabrelek-Launcher")
         self.geometry("520x430")
         self.resizable(False, False)
 
@@ -23,7 +23,7 @@ class MojLauncher(ctk.CTk):
 
         # Nagłówek
         self.label_title = ctk.CTkLabel(
-            self, text="MÓJ LAUNCHER MINECRAFT", font=("Arial", 22, "bold")
+            self, text="Alanabrelek-Launcher", font=("Arial", 22, "bold")
         )
         self.label_title.pack(pady=(20, 15))
 
@@ -152,4 +152,4 @@ class MojLauncher(ctk.CTk):
 if __name__ == "__main__":
     app = MojLauncher()
     app.mainloop()
-  
+    
