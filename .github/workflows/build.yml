@@ -1,35 +1,35 @@
-name: Build Windows EXE
+name: Build Emerald-Launcher
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: windows-latest
 
     steps:
-      - name: Pobranie kodu
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Konfiguracja Pythona
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
-      - name: Instalacja bibliotek
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install customtkinter minecraft-launcher-lib pyinstaller
 
-      - name: Kompilacja do EXE
+      - name: Build EXE with PyInstaller
         run: |
-          pyinstaller --noconfirm --onefile --windowed --collect-all customtkinter --name "MojLauncher" launcher.py
+          pyinstaller --onefile --windowed --icon=icon.ico --add-data "icon.ico;." --name "Emerald-Launcher" launcher.py
 
-      - name: Zapisanie gotowego pliku EXE
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MojLauncher-Windows
-          path: dist/MojLauncher.exe
+          name: Emerald-Launcher-Windows
+          path: dist/Emerald-Launcher.exe
           
