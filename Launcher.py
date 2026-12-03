@@ -612,5 +612,5 @@ class EmeraldLauncher(ctk.CTk):
             )
 
             if sys.platform == "win32":
-                flags = (
-                    subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCE
+                flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+             
