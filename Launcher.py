@@ -33,6 +33,7 @@ class EmeraldLauncher(ctk.CTk):
 
         self.mc_dir = os.path.join(os.getenv("APPDATA"), ".EmeraldLauncherMC")
         os.makedirs(self.mc_dir, exist_ok=True)
+        self.log_file = os.path.join(self.mc_dir, "launcher_error.log")
 
         self.label_title = ctk.CTkLabel(
             self,
@@ -143,8 +144,8 @@ class EmeraldLauncher(ctk.CTk):
         self.after(0, lambda f=fallback: self._apply_versions(f))
 
     def ensure_java(self, version: str, callback: dict):
-        version_info = minecraft_launcher_lib.utils.get_version_info(version)
-        jvm_component = version_info.get("javaVersion", {}).get("component")
+        version_info = minecraft_launcher_lib.install.get_version_info(version)
+        jvm_component = (version_info or {}).get("javaVersion", {}).get("component")
         if not jvm_component:
             return None
 
@@ -154,6 +155,13 @@ class EmeraldLauncher(ctk.CTk):
         return minecraft_launcher_lib.runtime.get_executable_path(
             jvm_component, self.mc_dir
         )
+
+    def _write_error_log(self, message: str):
+        try:
+            with open(self.log_file, "a", encoding="utf-8") as f:
+                f.write(message + "\n")
+        except Exception:
+            pass
 
     def start_launch_thread(self):
         nick = self.nick_entry.get().strip()
@@ -214,9 +222,12 @@ class EmeraldLauncher(ctk.CTk):
             subprocess.Popen(command, cwd=self.mc_dir)
             set_status(f"Gra uruchomiona jako {nick}!")
         except Exception as e:
+            full_err = str(e)
+            print(f"[Emerald-Launcher ERROR] {full_err}", file=sys.stderr)
+            self._write_error_log(full_err)
             self.after(
                 0,
-                lambda err=str(e)[:50]: self.status_label.configure(
+                lambda err=full_err[:120]: self.status_label.configure(
                     text=f"Błąd: {err}", text_color="#ff5555"
                 ),
             )
@@ -227,4 +238,4 @@ class EmeraldLauncher(ctk.CTk):
 if __name__ == "__main__":
     app = EmeraldLauncher()
     app.mainloop()
-            
+    
