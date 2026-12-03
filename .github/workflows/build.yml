@@ -25,7 +25,7 @@ jobs:
 
       - name: Convert icon to valid ICO
         run: |
-          python -c "from PIL import Image; img = Image.open('icon.ico').convert('RGBA').resize((256, 256)); img.save('icon.ico', format='ICO', sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])"
+          python -c "from PIL import Image; img = Image.open('icon.jpg').convert('RGBA').resize((256, 256)); img.save('icon.ico', format='ICO', sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])"
 
       - name: Build EXE with PyInstaller
         run: |
