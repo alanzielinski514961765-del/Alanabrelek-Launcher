@@ -21,7 +21,7 @@ class EmeraldLauncher(ctk.CTk):
         super().__init__()
 
         self.title("Emerald-Launcher")
-        self.geometry("520x440")
+        self.geometry("520x465")
         self.resizable(False, False)
 
         try:
@@ -41,7 +41,7 @@ class EmeraldLauncher(ctk.CTk):
             font=("Arial", 22, "bold"),
             text_color="#2ecc71",
         )
-        self.label_title.pack(pady=(20, 15))
+        self.label_title.pack(pady=(18, 12))
 
         self.nick_entry = ctk.CTkEntry(
             self,
@@ -63,14 +63,23 @@ class EmeraldLauncher(ctk.CTk):
             fg_color="#1f8b4c",
             button_color="#166938",
             button_hover_color="#11522b",
+            command=self.on_version_change,
         )
         self.version_menu.pack(pady=4)
+
+        self.version_state_label = ctk.CTkLabel(
+            self,
+            text="Status wersji: sprawdzanie...",
+            font=("Arial", 12),
+            text_color="gray",
+        )
+        self.version_state_label.pack(pady=(2, 4))
 
         self.ram_value = 4
         self.ram_label = ctk.CTkLabel(
             self, text=f"Przydzielony RAM: {self.ram_value} GB"
         )
-        self.ram_label.pack(pady=(12, 2))
+        self.ram_label.pack(pady=(8, 2))
 
         self.ram_slider = ctk.CTkSlider(
             self,
@@ -89,7 +98,7 @@ class EmeraldLauncher(ctk.CTk):
         self.status_label = ctk.CTkLabel(
             self, text="Gotowy do gry", text_color="gray"
         )
-        self.status_label.pack(pady=(15, 2))
+        self.status_label.pack(pady=(12, 2))
 
         self.progress_bar = ctk.CTkProgressBar(
             self, width=320, progress_color="#2ecc71"
@@ -107,9 +116,38 @@ class EmeraldLauncher(ctk.CTk):
             hover_color="#166938",
             command=self.start_launch_thread,
         )
-        self.play_button.pack(pady=(15, 20))
+        self.play_button.pack(pady=(14, 18))
 
         threading.Thread(target=self.load_versions, daemon=True).start()
+
+    def is_version_installed(self, version: str) -> bool:
+        if not version or version == "Ładowanie wersji...":
+            return False
+        version_folder = os.path.join(self.mc_dir, "versions", version)
+        jar_file = os.path.join(version_folder, f"{version}.jar")
+        json_file = os.path.join(version_folder, f"{version}.json")
+        return os.path.isfile(jar_file) and os.path.isfile(json_file)
+
+    def update_version_state_label(self, version: str):
+        if not version or version == "Ładowanie wersji...":
+            self.version_state_label.configure(
+                text="Status wersji: ładowanie listy...", text_color="gray"
+            )
+            return
+
+        if self.is_version_installed(version):
+            self.version_state_label.configure(
+                text=f"Wersja {version}: zainstalowana lokalnie",
+                text_color="#2ecc71",
+            )
+        else:
+            self.version_state_label.configure(
+                text=f"Wersja {version}: do pobrania przy starcie",
+                text_color="#f39c12",
+            )
+
+    def on_version_change(self, selected_version: str):
+        self.update_version_state_label(selected_version)
 
     def update_ram_label(self, value):
         self.ram_value = int(value)
@@ -118,7 +156,9 @@ class EmeraldLauncher(ctk.CTk):
     def _apply_versions(self, version_list):
         self.versions = version_list
         self.version_menu.configure(values=self.versions)
-        self.version_menu.set(self.versions[0])
+        selected = self.versions[0]
+        self.version_menu.set(selected)
+        self.update_version_state_label(selected)
 
     def load_versions(self):
         fallback = [
@@ -143,19 +183,6 @@ class EmeraldLauncher(ctk.CTk):
 
         self.after(0, lambda f=fallback: self._apply_versions(f))
 
-    def ensure_java(self, version: str, callback: dict):
-        version_info = minecraft_launcher_lib.install.get_version_info(version)
-        jvm_component = (version_info or {}).get("javaVersion", {}).get("component")
-        if not jvm_component:
-            return None
-
-        minecraft_launcher_lib.runtime.install_jvm_runtime(
-            jvm_component, self.mc_dir, callback=callback
-        )
-        return minecraft_launcher_lib.runtime.get_executable_path(
-            jvm_component, self.mc_dir
-        )
-
     def _write_error_log(self, message: str):
         try:
             with open(self.log_file, "a", encoding="utf-8") as f:
@@ -179,7 +206,9 @@ class EmeraldLauncher(ctk.CTk):
         max_step = [1]
 
         def set_status(text):
-            self.after(0, lambda t=text: self.status_label.configure(text=t, text_color="white"))
+            self.after(
+                0, lambda t=text: self.status_label.configure(text=t, text_color="white")
+            )
 
         def set_progress(value):
             if max_step[0] > 0:
@@ -196,13 +225,11 @@ class EmeraldLauncher(ctk.CTk):
         }
 
         try:
-            set_status(f"Sprawdzanie Java dla {version}...")
-            java_path = self.ensure_java(version, callback)
-
-            set_status(f"Pobieranie / sprawdzanie wersji {version}...")
+            set_status(f"[{version}] Sprawdzanie i pobieranie plików gry...")
             minecraft_launcher_lib.install.install_minecraft_version(
                 version, self.mc_dir, callback=callback
             )
+            self.after(0, lambda v=version: self.update_version_state_label(v))
 
             offline_uuid = str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{nick}"))
 
@@ -212,22 +239,20 @@ class EmeraldLauncher(ctk.CTk):
                 "token": "0",
                 "jvmArguments": [f"-Xmx{self.ram_value}G", f"-Xms1G"],
             }
-            if java_path:
-                options["executablePath"] = java_path
 
-            set_status("Uruchamianie Minecrafta...")
+            set_status(f"[{version}] Uruchamianie Minecrafta jako {nick}...")
             command = minecraft_launcher_lib.command.get_minecraft_command(
                 version, self.mc_dir, options
             )
             subprocess.Popen(command, cwd=self.mc_dir)
-            set_status(f"Gra uruchomiona jako {nick}!")
+            set_status(f"Uruchomiono {version} jako {nick}!")
         except Exception as e:
             full_err = str(e)
             print(f"[Emerald-Launcher ERROR] {full_err}", file=sys.stderr)
             self._write_error_log(full_err)
             self.after(
                 0,
-                lambda err=full_err[:120]: self.status_label.configure(
+                lambda err=full_err[:140]: self.status_label.configure(
                     text=f"Błąd: {err}", text_color="#ff5555"
                 ),
             )
