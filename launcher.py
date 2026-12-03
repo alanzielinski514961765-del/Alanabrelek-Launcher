@@ -1,27 +1,44 @@
 import os
 import subprocess
+import sys
 import threading
+import time
 import uuid
 import customtkinter as ctk
 import minecraft_launcher_lib
 
 ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
+ctk.set_default_color_theme("green")
 
 
-class AlanabrelekLauncher(ctk.CTk):
+def resource_path(relative_path: str) -> str:
+    base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_path, relative_path)
+
+
+class EmeraldLauncher(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Alanabrelek-Launcher")
-        self.geometry("520x430")
+        self.title("Emerald-Launcher")
+        self.geometry("520x440")
         self.resizable(False, False)
 
-        self.mc_dir = os.path.join(os.getenv("APPDATA"), ".AlanabrelekLauncherMC")
+        try:
+            icon_file = resource_path("icon.ico")
+            if os.path.exists(icon_file):
+                self.iconbitmap(icon_file)
+        except Exception:
+            pass
+
+        self.mc_dir = os.path.join(os.getenv("APPDATA"), ".EmeraldLauncherMC")
         os.makedirs(self.mc_dir, exist_ok=True)
 
         self.label_title = ctk.CTkLabel(
-            self, text="Alanabrelek-Launcher", font=("Arial", 22, "bold")
+            self,
+            text="Emerald-Launcher",
+            font=("Arial", 22, "bold"),
+            text_color="#2ecc71",
         )
         self.label_title.pack(pady=(20, 15))
 
@@ -38,7 +55,13 @@ class AlanabrelekLauncher(ctk.CTk):
 
         self.versions = ["Ładowanie wersji..."]
         self.version_menu = ctk.CTkOptionMenu(
-            self, values=self.versions, width=320, height=35
+            self,
+            values=self.versions,
+            width=320,
+            height=35,
+            fg_color="#1f8b4c",
+            button_color="#166938",
+            button_hover_color="#11522b",
         )
         self.version_menu.pack(pady=4)
 
@@ -54,6 +77,9 @@ class AlanabrelekLauncher(ctk.CTk):
             to=16,
             number_of_steps=14,
             width=320,
+            progress_color="#2ecc71",
+            button_color="#27ae60",
+            button_hover_color="#1e8449",
             command=self.update_ram_label,
         )
         self.ram_slider.set(self.ram_value)
@@ -64,7 +90,9 @@ class AlanabrelekLauncher(ctk.CTk):
         )
         self.status_label.pack(pady=(15, 2))
 
-        self.progress_bar = ctk.CTkProgressBar(self, width=320)
+        self.progress_bar = ctk.CTkProgressBar(
+            self, width=320, progress_color="#2ecc71"
+        )
         self.progress_bar.set(0)
         self.progress_bar.pack(pady=4)
 
@@ -86,27 +114,46 @@ class AlanabrelekLauncher(ctk.CTk):
         self.ram_value = int(value)
         self.ram_label.configure(text=f"Przydzielony RAM: {self.ram_value} GB")
 
+    def _apply_versions(self, version_list):
+        self.versions = version_list
+        self.version_menu.configure(values=self.versions)
+        self.version_menu.set(self.versions[0])
+
     def load_versions(self):
-        try:
-            all_versions = minecraft_launcher_lib.utils.get_version_list()
-            releases = [v["id"] for v in all_versions if v["type"] == "release"]
-            if releases:
-                self.versions = releases[:35]
-                self.version_menu.configure(values=self.versions)
-                self.version_menu.set(self.versions[0])
-        except Exception:
-            fallback = [
-                "1.21.4",
-                "1.21.1",
-                "1.20.4",
-                "1.20.1",
-                "1.19.4",
-                "1.18.2",
-                "1.16.5",
-                "1.8.9",
-            ]
-            self.version_menu.configure(values=fallback)
-            self.version_menu.set(fallback[0])
+        fallback = [
+            "1.21.4",
+            "1.21.1",
+            "1.20.4",
+            "1.20.1",
+            "1.19.4",
+            "1.18.2",
+            "1.16.5",
+            "1.8.9",
+        ]
+        for _ in range(3):
+            try:
+                all_versions = minecraft_launcher_lib.utils.get_version_list()
+                releases = [v["id"] for v in all_versions if v["type"] == "release"]
+                if releases:
+                    self.after(0, lambda r=releases[:35]: self._apply_versions(r))
+                    return
+            except Exception:
+                time.sleep(1)
+
+        self.after(0, lambda f=fallback: self._apply_versions(f))
+
+    def ensure_java(self, version: str, callback: dict):
+        version_info = minecraft_launcher_lib.utils.get_version_info(version)
+        jvm_component = version_info.get("javaVersion", {}).get("component")
+        if not jvm_component:
+            return None
+
+        minecraft_launcher_lib.runtime.install_jvm_runtime(
+            jvm_component, self.mc_dir, callback=callback
+        )
+        return minecraft_launcher_lib.runtime.get_executable_path(
+            jvm_component, self.mc_dir
+        )
 
     def start_launch_thread(self):
         nick = self.nick_entry.get().strip()
@@ -124,11 +171,12 @@ class AlanabrelekLauncher(ctk.CTk):
         max_step = [1]
 
         def set_status(text):
-            self.status_label.configure(text=text, text_color="white")
+            self.after(0, lambda t=text: self.status_label.configure(text=t, text_color="white"))
 
         def set_progress(value):
             if max_step[0] > 0:
-                self.progress_bar.set(min(value / max_step[0], 1.0))
+                val = min(value / max_step[0], 1.0)
+                self.after(0, lambda v=val: self.progress_bar.set(v))
 
         def set_max(new_max):
             max_step[0] = new_max
@@ -140,6 +188,9 @@ class AlanabrelekLauncher(ctk.CTk):
         }
 
         try:
+            set_status(f"Sprawdzanie Java dla {version}...")
+            java_path = self.ensure_java(version, callback)
+
             set_status(f"Pobieranie / sprawdzanie wersji {version}...")
             minecraft_launcher_lib.install.install_minecraft_version(
                 version, self.mc_dir, callback=callback
@@ -153,22 +204,27 @@ class AlanabrelekLauncher(ctk.CTk):
                 "token": "0",
                 "jvmArguments": [f"-Xmx{self.ram_value}G", f"-Xms1G"],
             }
+            if java_path:
+                options["executablePath"] = java_path
 
             set_status("Uruchamianie Minecrafta...")
             command = minecraft_launcher_lib.command.get_minecraft_command(
                 version, self.mc_dir, options
             )
-            subprocess.Popen(command)
+            subprocess.Popen(command, cwd=self.mc_dir)
             set_status(f"Gra uruchomiona jako {nick}!")
         except Exception as e:
-            self.status_label.configure(
-                text=f"Błąd: {str(e)[:45]}", text_color="#ff5555"
+            self.after(
+                0,
+                lambda err=str(e)[:50]: self.status_label.configure(
+                    text=f"Błąd: {err}", text_color="#ff5555"
+                ),
             )
         finally:
-            self.play_button.configure(state="normal")
+            self.after(0, lambda: self.play_button.configure(state="normal"))
 
 
 if __name__ == "__main__":
-    app = AlanabrelekLauncher()
+    app = EmeraldLauncher()
     app.mainloop()
-  
+            
