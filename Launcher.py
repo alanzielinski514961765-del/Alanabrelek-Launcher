@@ -1,4 +1,6 @@
+import json
 import os
+import struct
 import subprocess
 import sys
 import threading
@@ -10,19 +12,73 @@ import minecraft_launcher_lib
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("green")
 
+APP_TITLE = "Emerald-Launcher"
+
 
 def resource_path(relative_path: str) -> str:
     base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, relative_path)
 
 
+def _nbt_string(value: str) -> bytes:
+    encoded = value.encode("utf-8")
+    return struct.pack(">H", len(encoded)) + encoded
+
+
+def _nbt_byte(tag_name: str, value: int) -> bytes:
+    return b"\x01" + _nbt_string(tag_name) + struct.pack(">b", value)
+
+
+def _nbt_str_tag(tag_name: str, value: str) -> bytes:
+    return b"\x08" + _nbt_string(tag_name) + _nbt_string(value)
+
+
+def add_server_to_servers_dat(mc_dir: str, name: str, ip: str) -> bool:
+    """Dodaje serwer do servers.dat w formacie NBT (jeśli jeszcze go tam nie ma)."""
+    dat_path = os.path.join(mc_dir, "servers.dat")
+
+    if os.path.isfile(dat_path):
+        try:
+            with open(dat_path, "rb") as f:
+                raw = f.read()
+            if ip.encode("utf-8") in raw:
+                return False
+        except Exception:
+            pass
+
+    entry_payload = (
+        _nbt_byte("hideAddress", 0)
+        + _nbt_str_tag("ip", ip)
+        + _nbt_str_tag("name", name)
+        + b"\x00"  # TAG_End compound
+    )
+    list_header = (
+        b"\x09"  # TAG_List
+        + _nbt_string("servers")
+        + b"\x0a"  # TAG_Compound elements
+        + struct.pack(">i", 1)
+        + entry_payload
+    )
+    root_nbt = (
+        b"\x0a"  # TAG_Compound root
+        + _nbt_string("")
+        + list_header
+        + b"\x00"  # TAG_End root
+    )
+
+    with open(dat_path, "wb") as f:
+        f.write(root_nbt)
+    return True
+
+
 class EmeraldLauncher(ctk.CTk):
     def __init__(self):
         super().__init__()
 
-        self.title("Emerald-Launcher")
-        self.geometry("520x465")
+        self.title(APP_TITLE)
+        self.geometry("860x520")
         self.resizable(False, False)
+        self.configure(fg_color="#0f1714")
 
         try:
             icon_file = resource_path("icon.ico")
@@ -34,91 +90,312 @@ class EmeraldLauncher(ctk.CTk):
         self.mc_dir = os.path.join(os.getenv("APPDATA"), ".EmeraldLauncherMC")
         os.makedirs(self.mc_dir, exist_ok=True)
         self.log_file = os.path.join(self.mc_dir, "launcher_error.log")
+        self.config_file = os.path.join(self.mc_dir, "launcher_config.json")
 
-        self.label_title = ctk.CTkLabel(
-            self,
-            text="Emerald-Launcher",
-            font=("Arial", 22, "bold"),
+        self.config_data = self._load_config()
+        self.ram_value = int(self.config_data.get("ram", 4))
+        self.saved_version = self.config_data.get("version", "")
+
+        self._build_ui()
+        threading.Thread(target=self.load_versions, daemon=True).start()
+
+    def _load_config(self) -> dict:
+        if os.path.isfile(self.config_file):
+            try:
+                with open(self.config_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {}
+
+    def _save_config(self):
+        try:
+            data = {
+                "nick": self.nick_entry.get().strip(),
+                "version": self.version_menu.get(),
+                "ram": self.ram_value,
+            }
+            with open(self.config_file, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def _build_ui(self):
+        self.main_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.main_frame.pack(fill="both", expand=True, padx=18, pady=18)
+
+        # Lewa kolumna: podgląd postaci + pasek info na dole
+        self.left_panel = ctk.CTkFrame(
+            self.main_frame,
+            width=450,
+            fg_color="#14221c",
+            corner_radius=14,
+            border_width=1,
+            border_color="#1f3b2e",
+        )
+        self.left_panel.pack(side="left", fill="both", expand=True, padx=(0, 12))
+        self.left_panel.pack_propagate(False)
+
+        self.brand_label = ctk.CTkLabel(
+            self.left_panel,
+            text="EMERALD LAUNCHER",
+            font=("Arial", 20, "bold"),
             text_color="#2ecc71",
         )
-        self.label_title.pack(pady=(18, 12))
+        self.brand_label.pack(pady=(16, 4))
+
+        self.sub_label = ctk.CTkLabel(
+            self.left_panel,
+            text="Non-Premium • Profil lokalny • Bez abonamentu",
+            font=("Arial", 12),
+            text_color="#8fa89c",
+        )
+        self.sub_label.pack(pady=(0, 8))
+
+        self.preview_canvas = ctk.CTkCanvas(
+            self.left_panel,
+            width=390,
+            height=295,
+            bg="#0c1511",
+            highlightthickness=1,
+            highlightbackground="#1e382c",
+        )
+        self.preview_canvas.pack(pady=6)
+        self._draw_character_preview()
+
+        self.banner_frame = ctk.CTkFrame(
+            self.left_panel, fg_color="#192c24", corner_radius=10
+        )
+        self.banner_frame.pack(fill="x", padx=20, pady=(10, 14))
+
+        self.banner_label = ctk.CTkLabel(
+            self.banner_frame,
+            text="WSKAZÓWKA: Serwery offline działają normalnie • Realms wymaga konta premium",
+            font=("Arial", 11),
+            text_color="#a9d6be",
+        )
+        self.banner_label.pack(padx=10, pady=8)
+
+        # Prawa kolumna: panel sterowania i przycisk GRAJ
+        self.right_panel = ctk.CTkFrame(
+            self.main_frame,
+            width=355,
+            fg_color="#14221c",
+            corner_radius=14,
+            border_width=1,
+            border_color="#1f3b2e",
+        )
+        self.right_panel.pack(side="right", fill="both")
+        self.right_panel.pack_propagate(False)
+
+        self.right_title = ctk.CTkLabel(
+            self.right_panel,
+            text="ZAGRAJ",
+            font=("Arial", 22, "bold"),
+            text_color="#ffffff",
+        )
+        self.right_title.pack(pady=(16, 6))
 
         self.nick_entry = ctk.CTkEntry(
-            self,
-            placeholder_text="Wpisz swój nick (Non-Premium)...",
-            width=320,
-            height=38,
+            self.right_panel,
+            placeholder_text="Twój nick w grze...",
+            width=305,
+            height=34,
+            fg_color="#0c1511",
+            border_color="#244737",
         )
-        self.nick_entry.pack(pady=8)
-
-        self.version_label = ctk.CTkLabel(self, text="Wybierz wersję gry:")
-        self.version_label.pack(pady=(8, 2))
+        self.nick_entry.pack(pady=4)
+        if self.config_data.get("nick"):
+            self.nick_entry.insert(0, self.config_data["nick"])
 
         self.versions = ["Ładowanie wersji..."]
         self.version_menu = ctk.CTkOptionMenu(
-            self,
+            self.right_panel,
             values=self.versions,
-            width=320,
-            height=35,
-            fg_color="#1f8b4c",
-            button_color="#166938",
-            button_hover_color="#11522b",
+            width=305,
+            height=34,
+            fg_color="#1b7a43",
+            button_color="#145c32",
+            button_hover_color="#0f4726",
             command=self.on_version_change,
         )
-        self.version_menu.pack(pady=4)
+        self.version_menu.pack(pady=(5, 2))
 
         self.version_state_label = ctk.CTkLabel(
-            self,
+            self.right_panel,
             text="Status wersji: sprawdzanie...",
-            font=("Arial", 12),
-            text_color="gray",
+            font=("Arial", 11),
+            text_color="#8fa89c",
         )
-        self.version_state_label.pack(pady=(2, 4))
+        self.version_state_label.pack(pady=(0, 4))
 
-        self.ram_value = 4
         self.ram_label = ctk.CTkLabel(
-            self, text=f"Przydzielony RAM: {self.ram_value} GB"
+            self.right_panel,
+            text=f"Przydzielony RAM: {self.ram_value} GB",
+            font=("Arial", 12),
         )
-        self.ram_label.pack(pady=(8, 2))
+        self.ram_label.pack(pady=(2, 0))
 
         self.ram_slider = ctk.CTkSlider(
-            self,
+            self.right_panel,
             from_=2,
             to=16,
             number_of_steps=14,
-            width=320,
+            width=305,
             progress_color="#2ecc71",
             button_color="#27ae60",
             button_hover_color="#1e8449",
             command=self.update_ram_label,
         )
         self.ram_slider.set(self.ram_value)
-        self.ram_slider.pack(pady=4)
+        self.ram_slider.pack(pady=(3, 6))
 
-        self.status_label = ctk.CTkLabel(
-            self, text="Gotowy do gry", text_color="gray"
+        self.server_entry = ctk.CTkEntry(
+            self.right_panel,
+            placeholder_text="Wpisz adres serwera...",
+            width=305,
+            height=30,
+            fg_color="#0c1511",
+            border_color="#244737",
         )
-        self.status_label.pack(pady=(12, 2))
+        self.server_entry.pack(pady=(0, 5))
 
-        self.progress_bar = ctk.CTkProgressBar(
-            self, width=320, progress_color="#2ecc71"
+        self.server_btn = ctk.CTkButton(
+            self.right_panel,
+            text="Dodaj serwer",
+            font=("Arial", 12, "bold"),
+            width=305,
+            height=30,
+            fg_color="#1c3329",
+            hover_color="#254437",
+            border_width=1,
+            border_color="#2ecc71",
+            command=self.handle_add_server,
         )
-        self.progress_bar.set(0)
-        self.progress_bar.pack(pady=4)
+        self.server_btn.pack(pady=(0, 7))
 
         self.play_button = ctk.CTkButton(
-            self,
+            self.right_panel,
             text="GRAJ",
-            font=("Arial", 16, "bold"),
-            width=320,
-            height=45,
-            fg_color="#1f8b4c",
-            hover_color="#166938",
+            font=("Arial", 17, "bold"),
+            width=305,
+            height=44,
+            fg_color="#2ecc71",
+            text_color="#08120d",
+            hover_color="#25b863",
             command=self.start_launch_thread,
         )
-        self.play_button.pack(pady=(14, 18))
+        self.play_button.pack(pady=(2, 6))
 
-        threading.Thread(target=self.load_versions, daemon=True).start()
+        self.status_label = ctk.CTkLabel(
+            self.right_panel,
+            text="Gotowy do gry",
+            font=("Arial", 11),
+            text_color="#b5c7be",
+            wraplength=305,
+        )
+        self.status_label.pack(pady=(2, 2))
+
+        self.progress_bar = ctk.CTkProgressBar(
+            self.right_panel, width=305, progress_color="#2ecc71"
+        )
+        self.progress_bar.set(0)
+        self.progress_bar.pack(pady=(2, 8))
+
+        # Dolne kafelki informacyjne
+        self.cards_frame = ctk.CTkFrame(self.right_panel, fg_color="transparent")
+        self.cards_frame.pack(fill="x", padx=22, pady=(0, 10))
+
+        self.card_ram = self._make_mini_card(
+            self.cards_frame, f"{self.ram_value} GB", "RAM"
+        )
+        self.card_ram.pack(side="left", expand=True, padx=(0, 4))
+
+        self.card_mode = self._make_mini_card(
+            self.cards_frame, "OFFLINE", "TRYB"
+        )
+        self.card_mode.pack(side="left", expand=True, padx=4)
+
+        self.card_srv = self._make_mini_card(
+            self.cards_frame, "MULTIPLAYER", "LISTA"
+        )
+        self.card_srv.pack(side="left", expand=True, padx=(4, 0))
+
+    def _make_mini_card(self, parent, top_text: str, bottom_text: str):
+        frame = ctk.CTkFrame(
+            parent,
+            fg_color="#0c1511",
+            corner_radius=8,
+            border_width=1,
+            border_color="#1f3b2e",
+        )
+        lbl_top = ctk.CTkLabel(
+            frame,
+            text=top_text,
+            font=("Arial", 10, "bold"),
+            text_color="#2ecc71",
+        )
+        lbl_top.pack(pady=(5, 0))
+        lbl_bot = ctk.CTkLabel(
+            frame,
+            text=bottom_text,
+            font=("Arial", 9),
+            text_color="#7b9488",
+        )
+        lbl_bot.pack(pady=(0, 5))
+        frame.top_label = lbl_top
+        return frame
+
+    def _draw_character_preview(self):
+        c = self.preview_canvas
+        c.delete("all")
+        c.create_rectangle(0, 0, 390, 215, fill="#0b1712", outline="")
+        c.create_rectangle(0, 215, 390, 295, fill="#12261d", outline="")
+        c.create_line(0, 215, 390, 215, fill="#2ecc71", width=2)
+
+        cx = 195
+        c.create_rectangle(
+            cx - 28, 48, cx + 28, 104, fill="#2ecc71", outline="#a8f5c8", width=2
+        )
+        c.create_rectangle(cx - 18, 70, cx - 6, 80, fill="#0b1712", outline="")
+        c.create_rectangle(cx + 6, 70, cx + 18, 80, fill="#0b1712", outline="")
+        c.create_rectangle(
+            cx - 32, 106, cx + 32, 182, fill="#198754", outline="#2ecc71", width=2
+        )
+        c.create_rectangle(
+            cx - 56, 108, cx - 34, 176, fill="#25b863", outline="#12261d", width=1
+        )
+        c.create_rectangle(
+            cx + 34, 108, cx + 56, 176, fill="#25b863", outline="#12261d", width=1
+        )
+        c.create_rectangle(
+            cx - 30, 184, cx - 2, 250, fill="#0f1f18", outline="#2ecc71", width=1
+        )
+        c.create_rectangle(
+            cx + 2, 184, cx + 30, 250, fill="#0f1f18", outline="#2ecc71", width=1
+        )
+
+    def handle_add_server(self):
+        server_ip = self.server_entry.get().strip()
+        if not server_ip:
+            self.status_label.configure(
+                text="Wpisz najpierw adres serwera!",
+                text_color="#f39c12",
+            )
+            return
+
+        added = add_server_to_servers_dat(self.mc_dir, server_ip, server_ip)
+        if added:
+            self.server_entry.delete(0, "end")
+            self.status_label.configure(
+                text=f"Dodano serwer {server_ip} do listy!",
+                text_color="#2ecc71",
+            )
+        else:
+            self.status_label.configure(
+                text=f"{server_ip} jest już zapisany w servers.dat.",
+                text_color="#f39c12",
+            )
 
     def is_version_installed(self, version: str) -> bool:
         if not version or version == "Ładowanie wersji...":
@@ -131,7 +408,7 @@ class EmeraldLauncher(ctk.CTk):
     def update_version_state_label(self, version: str):
         if not version or version == "Ładowanie wersji...":
             self.version_state_label.configure(
-                text="Status wersji: ładowanie listy...", text_color="gray"
+                text="Status wersji: ładowanie listy...", text_color="#8fa89c"
             )
             return
 
@@ -148,17 +425,24 @@ class EmeraldLauncher(ctk.CTk):
 
     def on_version_change(self, selected_version: str):
         self.update_version_state_label(selected_version)
+        self._save_config()
 
     def update_ram_label(self, value):
         self.ram_value = int(value)
         self.ram_label.configure(text=f"Przydzielony RAM: {self.ram_value} GB")
+        self.card_ram.top_label.configure(text=f"{self.ram_value} GB")
+        self._save_config()
 
     def _apply_versions(self, version_list):
         self.versions = version_list
         self.version_menu.configure(values=self.versions)
-        selected = self.versions[0]
-        self.version_menu.set(selected)
-        self.update_version_state_label(selected)
+        chosen = (
+            self.saved_version
+            if self.saved_version in self.versions
+            else self.versions[0]
+        )
+        self.version_menu.set(chosen)
+        self.update_version_state_label(chosen)
 
     def load_versions(self):
         fallback = [
@@ -198,6 +482,7 @@ class EmeraldLauncher(ctk.CTk):
             )
             return
 
+        self._save_config()
         self.play_button.configure(state="disabled")
         threading.Thread(target=self.launch_game, args=(nick,), daemon=True).start()
 
@@ -225,10 +510,22 @@ class EmeraldLauncher(ctk.CTk):
         }
 
         try:
-            set_status(f"[{version}] Sprawdzanie i pobieranie plików gry...")
-            minecraft_launcher_lib.install.install_minecraft_version(
-                version, self.mc_dir, callback=callback
-            )
+            max_retries = 5
+            for attempt in range(1, max_retries + 1):
+                try:
+                    set_status(
+                        f"[{version}] Pobieranie plików (próba {attempt}/{max_retries})..."
+                    )
+                    minecraft_launcher_lib.install.install_minecraft_version(
+                        version, self.mc_dir, callback=callback
+                    )
+                    break
+                except Exception:
+                    if attempt == max_retries:
+                        raise
+                    set_status(f"[{version}] Zerwano połączenie, ponawiam za 2s...")
+                    time.sleep(2)
+
             self.after(0, lambda v=version: self.update_version_state_label(v))
 
             offline_uuid = str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{nick}"))
@@ -237,14 +534,31 @@ class EmeraldLauncher(ctk.CTk):
                 "username": nick,
                 "uuid": offline_uuid,
                 "token": "0",
-                "jvmArguments": [f"-Xmx{self.ram_value}G", f"-Xms1G"],
+                "jvmArguments": [
+                    f"-Xmx{self.ram_value}G",
+                    "-Xms1G",
+                    "-Dfile.encoding=UTF-8",
+                ],
             }
 
             set_status(f"[{version}] Uruchamianie Minecrafta jako {nick}...")
             command = minecraft_launcher_lib.command.get_minecraft_command(
                 version, self.mc_dir, options
             )
-            subprocess.Popen(command, cwd=self.mc_dir)
+
+            if sys.platform == "win32":
+                flags = (
+                    subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                )
+                subprocess.Popen(
+                    command,
+                    cwd=self.mc_dir,
+                    creationflags=flags,
+                    close_fds=True,
+                )
+            else:
+                subprocess.Popen(command, cwd=self.mc_dir, start_new_session=True)
+
             set_status(f"Uruchomiono {version} jako {nick}!")
         except Exception as e:
             full_err = str(e)
@@ -263,4 +577,4 @@ class EmeraldLauncher(ctk.CTk):
 if __name__ == "__main__":
     app = EmeraldLauncher()
     app.mainloop()
-    
+        
