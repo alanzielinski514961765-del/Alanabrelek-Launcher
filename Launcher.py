@@ -715,4 +715,406 @@ class EmeraldLauncher(ctk.CTk):
         except Exception:
             pass
         self.after(65, self._step_sparks)
-        
+            def _on_pick_skin(self):
+        picked = filedialog.askopenfilename(
+            title="Wybierz skin",
+            filetypes=[("PNG", "*.png")],
+        )
+        if not picked:
+            return
+        try:
+            out_file = os.path.join(self.skin_dir, "skin.png")
+            shutil.copy2(picked, out_file)
+            self.skin_img = out_file
+            self.skin_title = os.path.basename(picked)
+            self.lbl_skin_page.configure(
+                text=f"Wybrany skin: {self.skin_title}",
+                text_color="#2ecc71",
+            )
+            self.lbl_skin_home.configure(text=f"Skin: {self.skin_title} | Offline")
+            self._draw_scene()
+            self._init_sparks()
+            self._write_cfg()
+        except Exception as err:
+            self.lbl_skin_page.configure(text=f"Błąd: {err}", text_color="#ff5555")
+
+    def _on_add_srv(self):
+        addr = self.ed_srv.get().strip()
+        if not addr:
+            self.lbl_srv.configure(text="Wpisz adres serwera.", text_color="#f39c12")
+            return
+        if save_srv(self.mc_dir, addr):
+            self.ed_srv.delete(0, "end")
+            self.lbl_srv.configure(text=f"Dodano: {addr}", text_color="#2ecc71")
+        else:
+            self.lbl_srv.configure(text=f"Już zapisany: {addr}", text_color="#f39c12")
+
+    def _mod_total(self) -> int:
+        try:
+            return len([x for x in os.listdir(self.mod_dir) if x.endswith(".jar")])
+        except Exception:
+            return 0
+
+    def _sync_mods(self):
+        for child in self.list_mods.winfo_children():
+            child.destroy()
+        jars = sorted([x for x in os.listdir(self.mod_dir) if x.endswith(".jar")])
+        self.box_mod.lbl_v.configure(text=f"{len(jars)} MODY")
+
+        if not jars:
+            ctk.CTkLabel(
+                self.list_mods,
+                text="Brak modów (.jar)",
+                font=("Consolas", 11),
+                text_color="#8aa899",
+            ).pack(pady=10)
+            return
+
+        for fname in jars:
+            row = ctk.CTkFrame(self.list_mods, fg_color="#08100d", corner_radius=8)
+            row.pack(fill="x", padx=6, pady=3)
+            ctk.CTkLabel(
+                row,
+                text=fname[:24],
+                font=("Consolas", 11),
+                text_color="#c6d9cf",
+                anchor="w",
+            ).pack(side="left", padx=8, pady=5)
+            ctk.CTkButton(
+                row,
+                text="X",
+                width=34,
+                height=24,
+                font=("Consolas", 10, "bold"),
+                fg_color="#5c1d1d",
+                hover_color="#7d2626",
+                command=lambda n=fname: self._rm_mod(n),
+            ).pack(side="right", padx=6, pady=4)
+
+    def _rm_mod(self, fname: str):
+        try:
+            os.remove(os.path.join(self.mod_dir, fname))
+        except Exception:
+            pass
+        self._sync_mods()
+
+    def _on_mod_search(self):
+        query = self.ed_mod.get().strip()
+        if not query:
+            self.lbl_mod.configure(text="Wpisz nazwę moda.", text_color="#ff5555")
+            return
+        self.btn_mod.configure(state="disabled")
+        self.lbl_mod.configure(text=f"Szukam: {query}...", text_color="#2ecc71")
+        threading.Thread(target=self._bg_mod_search, args=(query,), daemon=True).start()
+
+    def _bg_mod_search(self, query: str):
+        ver = self.dd_ver.get()
+        ldr = self.dd_ldr.get().lower()
+        facets = [["project_type:mod"]]
+        if ver and ver != "Ładowanie...":
+            facets.append([f"versions:{ver}"])
+        if ldr in ["fabric", "forge", "neoforge"]:
+            facets.append([f"categories:{ldr}"])
+
+        qs = urllib.parse.urlencode(
+            {
+                "query": query,
+                "limit": 10,
+                "facets": json.dumps(facets),
+            }
+        )
+        try:
+            res = http_json(f"{MR_API}/search?{qs}")
+            hits = res.get("hits", [])
+            self.after(0, lambda h=hits: self._show_hits(h))
+        except Exception as err:
+            self.after(
+                0,
+                lambda e=str(err): self.lbl_mod.configure(
+                    text=e[:90],
+                    text_color="#ff5555",
+                ),
+            )
+        finally:
+            self.after(0, lambda: self.btn_mod.configure(state="normal"))
+            
+    def _show_hits(self, hits: list):
+        for child in self.list_hits.winfo_children():
+            child.destroy()
+        if not hits:
+            self.lbl_mod.configure(
+                text="Brak modów pod ten loader/wersję.",
+                text_color="#f39c12",
+            )
+            return
+        self.lbl_mod.configure(text=f"Wyniki: {len(hits)}", text_color="#2ecc71")
+
+        for item in hits:
+            card = ctk.CTkFrame(self.list_hits, fg_color="#08100d", corner_radius=10)
+            card.pack(fill="x", padx=6, pady=4)
+            info = ctk.CTkFrame(card, fg_color="transparent")
+            info.pack(side="left", fill="both", expand=True, padx=10, pady=6)
+
+            title = item.get("title", "Mod")
+            desc = (item.get("description", "") or "")[:85]
+            pid = item.get("project_id", "")
+
+            ctk.CTkLabel(
+                info,
+                text=title,
+                font=("Consolas", 13, "bold"),
+                text_color="#2ecc71",
+                anchor="w",
+            ).pack(fill="x")
+            ctk.CTkLabel(
+                info,
+                text=desc,
+                font=("Consolas", 10),
+                text_color="#9bb8aa",
+                anchor="w",
+            ).pack(fill="x")
+            ctk.CTkButton(
+                card,
+                text="Pobierz",
+                width=90,
+                height=32,
+                font=("Consolas", 12, "bold"),
+                fg_color="#2ecc71",
+                text_color="#07120c",
+                hover_color="#25b863",
+                command=lambda p=pid, t=title: self._on_dl_mod(p, t),
+            ).pack(side="right", padx=10, pady=6)
+
+    def _on_dl_mod(self, pid: str, title: str):
+        if self.dd_ldr.get() == "Vanilla":
+            self.lbl_mod.configure(
+                text="Zmień loader z Vanilla na Fabric/Forge/NeoForge.",
+                text_color="#f39c12",
+            )
+        self.lbl_mod.configure(text=f"Pobieranie: {title}...", text_color="#2ecc71")
+        threading.Thread(
+            target=self._bg_dl_mod,
+            args=(pid, title),
+            daemon=True,
+        ).start()
+
+    def _bg_dl_mod(self, pid: str, title: str):
+        ver = self.dd_ver.get()
+        ldr = self.dd_ldr.get().lower()
+        params = {}
+        if ver and ver != "Ładowanie...":
+            params["game_versions"] = json.dumps([ver])
+        if ldr in ["fabric", "forge", "neoforge"]:
+            params["loaders"] = json.dumps([ldr])
+
+        url = f"{MR_API}/project/{pid}/version?{urllib.parse.urlencode(params)}"
+        try:
+            vers = http_json(url)
+            if not vers:
+                self.after(
+                    0,
+                    lambda: self.lbl_mod.configure(
+                        text=f"Brak pliku {title}.",
+                        text_color="#ff5555",
+                    ),
+                )
+                return
+
+            files = vers[0].get("files", [])
+            chosen = next((f for f in files if f.get("primary")), files[0])
+            fname = chosen["filename"]
+            dest = os.path.join(self.mod_dir, fname)
+
+            req = urllib.request.Request(chosen["url"], headers={"User-Agent": MR_UA})
+            with urllib.request.urlopen(req, timeout=30) as resp, open(dest, "wb") as out:
+                shutil.copyfileobj(resp, out)
+
+            self.after(0, self._sync_mods)
+            self.after(
+                0,
+                lambda n=fname: self.lbl_mod.configure(
+                    text=f"Pobrano: {n}",
+                    text_color="#2ecc71",
+                ),
+            )
+        except Exception as err:
+            self.after(
+                0,
+                lambda e=str(err): self.lbl_mod.configure(
+                    text=e[:90],
+                    text_color="#ff5555",
+                ),
+            )
+
+    def _has_ver(self, ver: str) -> bool:
+        if not ver or ver == "Ładowanie...":
+            return False
+        folder = os.path.join(self.mc_dir, "versions", ver)
+        jar_ok = os.path.isfile(os.path.join(folder, f"{ver}.jar"))
+        js_ok = os.path.isfile(os.path.join(folder, f"{ver}.json"))
+        return jar_ok and js_ok
+
+    def _refresh_ver(self, ver: str):
+        if not ver or ver == "Ładowanie...":
+            self.lbl_ver.configure(text="Wersja: ładowanie...", text_color="#8aa899")
+        elif self._has_ver(ver):
+            self.lbl_ver.configure(text=f"Wersja {ver}: pobrana", text_color="#2ecc71")
+        else:
+            self.lbl_ver.configure(text=f"Wersja {ver}: do pobrania", text_color="#f39c12")
+
+    def _on_ver(self, ver: str):
+        self._refresh_ver(ver)
+        self._write_cfg()
+
+    def _apply_vers(self, items: list):
+        self.dd_ver.configure(values=items)
+        chosen = self.ver_pref if self.ver_pref in items else items[0]
+        self.dd_ver.set(chosen)
+        self._refresh_ver(chosen)
+
+    def _bg_versions(self):
+        for _ in range(3):
+            try:
+                all_v = minecraft_launcher_lib.utils.get_version_list()
+                rels = [v["id"] for v in all_v if v["type"] == "release"]
+                if rels:
+                    self.after(0, lambda r=rels[:35]: self._apply_vers(r))
+                    return
+            except Exception:
+                time.sleep(1)
+        self.after(0, lambda f=FALLBACK_VERS: self._apply_vers(f))
+
+    def _install_loader(self, ver: str, ldr: str, cb: dict) -> str:
+        if ldr == "Vanilla":
+            minecraft_launcher_lib.install.install_minecraft_version(
+                ver,
+                self.mc_dir,
+                callback=cb,
+            )
+            return ver
+
+        if ldr == "Fabric":
+            minecraft_launcher_lib.fabric.install_fabric(
+                ver,
+                self.mc_dir,
+                callback=cb,
+            )
+            for item in minecraft_launcher_lib.utils.get_installed_versions(self.mc_dir):
+                if "fabric-loader" in item["id"] and ver in item["id"]:
+                    return item["id"]
+            raise RuntimeError(f"Brak profilu Fabric dla {ver}")
+
+        if ldr == "Forge":
+            fv = minecraft_launcher_lib.forge.find_forge_version(ver)
+            if not fv:
+                raise RuntimeError(f"Brak Forge dla {ver}")
+            minecraft_launcher_lib.forge.install_forge_version(
+                fv,
+                self.mc_dir,
+                callback=cb,
+            )
+            for item in minecraft_launcher_lib.utils.get_installed_versions(self.mc_dir):
+                if "forge" in item["id"].lower() and ver in item["id"]:
+                    return item["id"]
+            return fv
+
+        if ldr == "NeoForge":
+            neo = getattr(minecraft_launcher_lib, "neoforge", None)
+            if neo is None:
+                raise RuntimeError("Brak obsługi NeoForge.")
+            prefix = ver[2:] if ver.startswith("1.") else ver
+            matches = [v for v in neo.get_all_neoforge_versions() if v.startswith(prefix)]
+            if not matches:
+                raise RuntimeError(f"Brak NeoForge dla {ver}")
+            neo.install_neoforge_version(matches[0], self.mc_dir, callback=cb)
+            for item in minecraft_launcher_lib.utils.get_installed_versions(self.mc_dir):
+                if "neoforge" in item["id"].lower() and matches[0] in item["id"]:
+                    return item["id"]
+            return f"neoforge-{matches[0]}"
+
+        return ver
+
+    def _on_play(self):
+        nick = self.ed_nick.get().strip()
+        if not nick:
+            self.lbl_run.configure(text="Wpisz nick.", text_color="#ff5555")
+            return
+        self._write_cfg()
+        self.btn_play.configure(state="disabled")
+        threading.Thread(target=self._bg_play, args=(nick,), daemon=True).start()
+
+    def _bg_play(self, nick: str):
+        ver = self.dd_ver.get()
+        ldr = self.dd_ldr.get()
+        max_steps = [1]
+
+        def set_txt(msg: str):
+            self.after(0, lambda m=msg: self.lbl_run.configure(text=m, text_color="white"))
+
+        def set_val(val: float):
+            if max_steps[0] > 0:
+                ratio = min(val / max_steps[0], 1.0)
+                self.after(0, lambda r=ratio: self.prog.set(r))
+
+        def set_max(num: int):
+            max_steps[0] = num
+
+        cb = {"setStatus": set_txt, "setProgress": set_val, "setMax": set_max}
+
+        try:
+            set_txt(f"[{ver} | {ldr}] Instalacja...")
+            launch_id = self._install_loader(ver, ldr, cb)
+            self.after(0, lambda v=ver: self._refresh_ver(v))
+
+            uid = str(uuid.uuid3(uuid.NAMESPACE_DNS, f"OfflinePlayer:{nick}"))
+            opts = {
+                "username": nick,
+                "uuid": uid,
+                "token": "0",
+                "jvmArguments": [
+                    f"-Xmx{self.ram}G",
+                    "-Xms1G",
+                    "-Dfile.encoding=UTF-8",
+                ],
+            }
+
+            set_txt(f"[{launch_id}] Start jako {nick}...")
+            cmd = minecraft_launcher_lib.command.get_minecraft_command(
+                launch_id,
+                self.mc_dir,
+                opts,
+            )
+
+            if sys.platform == "win32":
+                flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+                subprocess.Popen(
+                    cmd,
+                    cwd=self.mc_dir,
+                    creationflags=flags,
+                    close_fds=True,
+                )
+            else:
+                subprocess.Popen(cmd, cwd=self.mc_dir, start_new_session=True)
+
+            set_txt(f"Uruchomiono {ver} ({ldr})!")
+        except Exception as err:
+            text = str(err)
+            try:
+                with open(self.err_file, "a", encoding="utf-8") as fh:
+                    fh.write(text + "\n")
+            except Exception:
+                pass
+            self.after(
+                0,
+                lambda m=text[:130]: self.lbl_run.configure(
+                    text=f"Błąd: {m}",
+                    text_color="#ff5555",
+                ),
+            )
+        finally:
+            self.after(0, lambda: self.btn_play.configure(state="normal"))
+
+
+if __name__ == "__main__":
+    EmeraldLauncher().mainloop()
+    
