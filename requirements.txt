@@ -1,0 +1,4 @@
+customtkinter
+minecraft-launcher-lib
+pillow
+pyinstaller
