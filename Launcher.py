@@ -23,209 +23,217 @@ except Exception:
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("green")
 
-TITLE = "Emerald-Launcher"
-MODRINTH_API = "https://api.modrinth.com/v2"
-USER_AGENT = "EmeraldLauncher/1.0 (contact@emeraldlauncher.local)"
+APP_TITLE = "Emerald-Launcher"
+MR_API = "https://api.modrinth.com/v2"
+MR_UA = "EmeraldLauncher/1.0 (dev@emerald.local)"
+LOADERS = ["Vanilla", "Fabric", "Forge", "NeoForge"]
+FALLBACK_VERS = [
+    "1.21.4",
+    "1.21.1",
+    "1.20.4",
+    "1.20.1",
+    "1.19.4",
+    "1.18.2",
+    "1.16.5",
+    "1.8.9",
+]
 
 
-def get_asset(rel_path: str) -> str:
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, rel_path)
+def res_path(name: str) -> str:
+    base = getattr(
+        sys,
+        "_MEIPASS",
+        os.path.dirname(os.path.abspath(__file__)),
+    )
+    return os.path.join(base, name)
 
 
-def nbt_str(value: str) -> bytes:
-    raw = value.encode("utf-8")
+def pack_str(text: str) -> bytes:
+    raw = text.encode("utf-8")
     return struct.pack(">H", len(raw)) + raw
 
 
-def add_server_to_dat(mc_dir: str, name: str, ip: str) -> bool:
-    dat_file = os.path.join(mc_dir, "servers.dat")
-    if os.path.isfile(dat_file):
+def save_srv(mc_dir: str, addr: str) -> bool:
+    dat = os.path.join(mc_dir, "servers.dat")
+    if os.path.isfile(dat):
         try:
-            with open(dat_file, "rb") as f:
-                if ip.encode("utf-8") in f.read():
+            with open(dat, "rb") as fh:
+                if addr.encode("utf-8") in fh.read():
                     return False
         except OSError:
             pass
 
-    entry = (
-        b"\x01" + nbt_str("hideAddress") + b"\x00"
-        + b"\x08" + nbt_str("ip") + nbt_str(ip)
-        + b"\x08" + nbt_str("name") + nbt_str(name)
+    tag = (
+        b"\x01" + pack_str("hideAddress") + b"\x00"
+        + b"\x08" + pack_str("ip") + pack_str(addr)
+        + b"\x08" + pack_str("name") + pack_str(addr)
         + b"\x00"
     )
-    srv_list = (
-        b"\x09" + nbt_str("servers") + b"\x0a"
-        + struct.pack(">i", 1) + entry
-    )
-    root = b"\x0a" + nbt_str("") + srv_list + b"\x00"
+    arr = b"\x09" + pack_str("servers") + b"\x0a"
+    arr += struct.pack(">i", 1) + tag
+    doc = b"\x0a" + pack_str("") + arr + b"\x00"
 
-    with open(dat_file, "wb") as f:
-        f.write(root)
+    with open(dat, "wb") as fh:
+        fh.write(doc)
     return True
 
 
-def fetch_json(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+def http_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": MR_UA})
     with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read().decode("utf-8")
+        return json.loads(raw)
 
 
 class EmeraldLauncher(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(TITLE)
+        self.title(APP_TITLE)
         self.geometry("980x610")
         self.resizable(False, False)
         self.configure(fg_color="#09100d")
 
-        self.mc_dir = os.path.join(os.getenv("APPDATA"), ".EmeraldLauncherMC")
-        self.skins_dir = os.path.join(self.mc_dir, "skins")
-        self.mods_dir = os.path.join(self.mc_dir, "mods")
-        self.cfg_file = os.path.join(self.mc_dir, "launcher_config.json")
-        self.err_file = os.path.join(self.mc_dir, "launcher_error.log")
+        root_dir = os.getenv("APPDATA") or os.path.expanduser("~")
+        self.mc_dir = os.path.join(root_dir, ".EmeraldLauncherMC")
+        self.skin_dir = os.path.join(self.mc_dir, "skins")
+        self.mod_dir = os.path.join(self.mc_dir, "mods")
+        self.cfg_file = os.path.join(self.mc_dir, "config.json")
+        self.err_file = os.path.join(self.mc_dir, "error.log")
 
-        os.makedirs(self.mc_dir, exist_ok=True)
-        os.makedirs(self.skins_dir, exist_ok=True)
-        os.makedirs(self.mods_dir, exist_ok=True)
+        for folder in (self.mc_dir, self.skin_dir, self.mod_dir):
+            os.makedirs(folder, exist_ok=True)
 
-        self._load_icon()
-
-        self.cfg = self._load_cfg()
-        self.ram_gb = int(self.cfg.get("ram", 4))
-        self.saved_ver = self.cfg.get("version", "")
-        self.saved_loader = self.cfg.get("loader", "Vanilla")
-        self.skin_name = self.cfg.get("skin_name", "Domyślny")
-        self.skin_path = self.cfg.get("skin_path", "")
+        self._init_icon()
+        cfg = self._read_cfg()
+        self.ram = int(cfg.get("ram", 4))
+        self.ver_pref = cfg.get("ver", "")
+        self.ldr_pref = cfg.get("ldr", "Vanilla")
+        self.skin_title = cfg.get("skin_title", "Domyślny")
+        self.skin_img = cfg.get("skin_img", "")
+        self.nick_pref = cfg.get("nick", "")
 
         self.sparks = []
-        self.tab_buttons = {}
-        self.tab_frames = {}
+        self.tabs = {}
+        self.pages = {}
 
-        self._build_header()
-        self._build_tabs()
-        self._select_tab("Dom")
-
+        self._ui_top()
+        self._ui_pages()
+        self._show_page("Dom")
         self._init_sparks()
-        self._animate_sparks()
-        threading.Thread(target=self._load_versions_bg, daemon=True).start()
+        self._step_sparks()
+        threading.Thread(target=self._bg_versions, daemon=True).start()
 
-    def _load_icon(self):
+    def _init_icon(self):
         try:
-            ico = get_asset("icon.ico")
+            ico = res_path("icon.ico")
             if os.path.exists(ico):
                 self.iconbitmap(ico)
         except Exception:
             pass
 
-    def _load_cfg(self) -> dict:
+    def _read_cfg(self) -> dict:
         if os.path.isfile(self.cfg_file):
             try:
-                with open(self.cfg_file, "r", encoding="utf-8") as f:
-                    return json.load(f)
+                with open(self.cfg_file, "r", encoding="utf-8") as fh:
+                    return json.load(fh)
             except Exception:
                 pass
         return {}
 
-    def _save_cfg(self):
-        data = {
-            "nick": self.nick_entry.get().strip(),
-            "version": self.ver_menu.get(),
-            "loader": self.loader_menu.get(),
-            "ram": self.ram_gb,
-            "skin_name": self.skin_name,
-            "skin_path": self.skin_path,
+    def _write_cfg(self):
+        payload = {
+            "nick": self.ed_nick.get().strip(),
+            "ver": self.dd_ver.get(),
+            "ldr": self.dd_ldr.get(),
+            "ram": self.ram,
+            "skin_title": self.skin_title,
+            "skin_img": self.skin_img,
         }
         try:
-            with open(self.cfg_file, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            with open(self.cfg_file, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
         except Exception:
             pass
 
-    def _build_header(self):
-        top = ctk.CTkFrame(
+    def _ui_top(self):
+        bar = ctk.CTkFrame(
             self,
-            height=58,
+            height=56,
             fg_color="#0e1914",
             corner_radius=0,
             border_width=1,
             border_color="#1c382b",
         )
-        top.pack(fill="x", side="top")
-        top.pack_propagate(False)
+        bar.pack(fill="x", side="top")
+        bar.pack_propagate(False)
 
-        brand = ctk.CTkLabel(
-            top,
+        ctk.CTkLabel(
+            bar,
             text="◆ EMERALD LAUNCHER",
             font=("Consolas", 18, "bold"),
             text_color="#2ecc71",
-        )
-        brand.pack(side="left", padx=20)
+        ).pack(side="left", padx=18)
 
-        nav = ctk.CTkFrame(top, fg_color="transparent")
-        nav.pack(side="left", padx=12)
+        nav = ctk.CTkFrame(bar, fg_color="transparent")
+        nav.pack(side="left", padx=10)
 
-        tabs = ["Dom", "Przebieralnia", "Mody (Modrinth)", "Serwery", "Ustawienia"]
-        for name in tabs:
+        names = ["Dom", "Skiny", "Mody", "Serwery", "RAM"]
+        for label in names:
             btn = ctk.CTkButton(
                 nav,
-                text=name,
+                text=label,
                 font=("Consolas", 12, "bold"),
                 height=34,
                 corner_radius=8,
                 fg_color="transparent",
                 hover_color="#172b22",
                 text_color="#9bb8aa",
-                command=lambda n=name: self._select_tab(n),
+                command=lambda p=label: self._show_page(p),
             )
             btn.pack(side="left", padx=4)
-            self.tab_buttons[name] = btn
+            self.tabs[label] = btn
 
-        badge = ctk.CTkLabel(
-            top,
-            text="NON-PREMIUM",
+        ctk.CTkLabel(
+            bar,
+            text="OFFLINE",
             font=("Consolas", 11, "bold"),
             text_color="#07120c",
             fg_color="#2ecc71",
             corner_radius=6,
             padx=10,
             pady=3,
-        )
-        badge.pack(side="right", padx=18)
+        ).pack(side="right", padx=18)
 
-    def _select_tab(self, name: str):
-        for tab_name, frame in self.tab_frames.items():
-            if tab_name == name:
+    def _show_page(self, name: str):
+        for key, frame in self.pages.items():
+            if key == name:
                 frame.pack(fill="both", expand=True, padx=18, pady=16)
             else:
                 frame.pack_forget()
 
-        for tab_name, btn in self.tab_buttons.items():
-            if tab_name == name:
-                btn.configure(fg_color="#1a3328", text_color="#2ecc71")
-            else:
-                btn.configure(fg_color="transparent", text_color="#9bb8aa")
+        for key, btn in self.tabs.items():
+            active = key == name
+            fg = "#1a3328" if active else "transparent"
+            col = "#2ecc71" if active else "#9bb8aa"
+            btn.configure(fg_color=fg, text_color=col)
 
-        if name == "Mody (Modrinth)":
-            self._refresh_installed_mods()
+        if name == "Mody":
+            self._sync_mods()
 
-    def _build_tabs(self):
-        self.content_holder = ctk.CTkFrame(self, fg_color="transparent")
-        self.content_holder.pack(fill="both", expand=True)
+    def _ui_pages(self):
+        wrap = ctk.CTkFrame(self, fg_color="transparent")
+        wrap.pack(fill="both", expand=True)
 
-        self.tab_frames["Dom"] = ctk.CTkFrame(self.content_holder, fg_color="transparent")
-        self.tab_frames["Przebieralnia"] = ctk.CTkFrame(self.content_holder, fg_color="transparent")
-        self.tab_frames["Mody (Modrinth)"] = ctk.CTkFrame(self.content_holder, fg_color="transparent")
-        self.tab_frames["Serwery"] = ctk.CTkFrame(self.content_holder, fg_color="transparent")
-        self.tab_frames["Ustawienia"] = ctk.CTkFrame(self.content_holder, fg_color="transparent")
+        for name in ["Dom", "Skiny", "Mody", "Serwery", "RAM"]:
+            self.pages[name] = ctk.CTkFrame(wrap, fg_color="transparent")
 
-        self._build_home_tab(self.tab_frames["Dom"])
-        self._build_wardrobe_tab(self.tab_frames["Przebieralnia"])
-        self._build_mods_tab(self.tab_frames["Mody (Modrinth)"])
-        self._build_servers_tab(self.tab_frames["Serwery"])
-        self._build_settings_tab(self.tab_frames["Ustawienia"])
+        self._page_home(self.pages["Dom"])
+        self._page_skin(self.pages["Skiny"])
+        self._page_mods(self.pages["Mody"])
+        self._page_srv(self.pages["Serwery"])
+        self._page_ram(self.pages["RAM"])
 
-    def _build_home_tab(self, parent):
+    def _page_home(self, parent):
         left = ctk.CTkFrame(
             parent,
             width=520,
@@ -237,7 +245,7 @@ class EmeraldLauncher(ctk.CTk):
         left.pack(side="left", fill="both", expand=True, padx=(0, 14))
         left.pack_propagate(False)
 
-        self.stage_canvas = ctk.CTkCanvas(
+        self.cvs = ctk.CTkCanvas(
             left,
             width=480,
             height=410,
@@ -245,18 +253,18 @@ class EmeraldLauncher(ctk.CTk):
             highlightthickness=1,
             highlightbackground="#1e3b2e",
         )
-        self.stage_canvas.pack(pady=(16, 10))
-        self._draw_pixel_stage()
+        self.cvs.pack(pady=(16, 10))
+        self._draw_scene()
 
-        info_bar = ctk.CTkFrame(left, fg_color="#14261e", corner_radius=10)
-        info_bar.pack(fill="x", padx=20, pady=(0, 14))
-        self.home_skin_banner = ctk.CTkLabel(
-            info_bar,
-            text=f"Aktywny skin: {self.skin_name}  •  Tryb: Offline",
+        strip = ctk.CTkFrame(left, fg_color="#14261e", corner_radius=10)
+        strip.pack(fill="x", padx=20, pady=(0, 14))
+        self.lbl_skin_home = ctk.CTkLabel(
+            strip,
+            text=f"Skin: {self.skin_title} | Offline",
             font=("Consolas", 12),
             text_color="#b4dec8",
         )
-        self.home_skin_banner.pack(pady=10)
+        self.lbl_skin_home.pack(pady=10)
 
         right = ctk.CTkFrame(
             parent,
@@ -271,29 +279,29 @@ class EmeraldLauncher(ctk.CTk):
 
         ctk.CTkLabel(
             right,
-            text="CENTRUM STARTU",
+            text="START GRY",
             font=("Consolas", 20, "bold"),
             text_color="#ffffff",
         ).pack(pady=(18, 10))
 
-        self.nick_entry = ctk.CTkEntry(
+        self.ed_nick = ctk.CTkEntry(
             right,
-            placeholder_text="Wpisz swój nick...",
+            placeholder_text="Twój nick...",
             font=("Consolas", 13),
             width=344,
             height=38,
             fg_color="#08100d",
             border_color="#234737",
         )
-        self.nick_entry.pack(pady=(0, 10))
-        if self.cfg.get("nick"):
-            self.nick_entry.insert(0, self.cfg["nick"])
+        self.ed_nick.pack(pady=(0, 10))
+        if self.nick_pref:
+            self.ed_nick.insert(0, self.nick_pref)
 
-        row_vl = ctk.CTkFrame(right, fg_color="transparent")
-        row_vl.pack(fill="x", padx=28, pady=(0, 4))
+        pick_row = ctk.CTkFrame(right, fg_color="transparent")
+        pick_row.pack(fill="x", padx=28, pady=(0, 4))
 
-        self.ver_menu = ctk.CTkOptionMenu(
-            row_vl,
+        self.dd_ver = ctk.CTkOptionMenu(
+            pick_row,
             values=["Ładowanie..."],
             font=("Consolas", 13, "bold"),
             width=186,
@@ -301,45 +309,45 @@ class EmeraldLauncher(ctk.CTk):
             fg_color="#17693a",
             button_color="#12522d",
             button_hover_color="#0d3d21",
-            command=self._on_ver_change,
+            command=self._on_ver,
         )
-        self.ver_menu.pack(side="left", padx=(0, 8))
+        self.dd_ver.pack(side="left", padx=(0, 8))
 
-        self.loader_menu = ctk.CTkOptionMenu(
-            row_vl,
-            values=["Vanilla", "Fabric", "Forge", "NeoForge"],
+        self.dd_ldr = ctk.CTkOptionMenu(
+            pick_row,
+            values=LOADERS,
             font=("Consolas", 13, "bold"),
             width=150,
             height=38,
             fg_color="#193327",
             button_color="#12261d",
             button_hover_color="#0c1a14",
-            command=self._on_loader_change,
+            command=self._on_ldr,
         )
-        if self.saved_loader in ["Vanilla", "Fabric", "Forge", "NeoForge"]:
-            self.loader_menu.set(self.saved_loader)
-        self.loader_menu.pack(side="right")
+        if self.ldr_pref in LOADERS:
+            self.dd_ldr.set(self.ldr_pref)
+        self.dd_ldr.pack(side="right")
 
-        self.ver_state_lbl = ctk.CTkLabel(
+        self.lbl_ver = ctk.CTkLabel(
             right,
-            text="Status wersji: sprawdzanie...",
+            text="Wersja: sprawdzanie...",
             font=("Consolas", 11),
             text_color="#8aa899",
         )
-        self.ver_state_lbl.pack(pady=(4, 10))
+        self.lbl_ver.pack(pady=(4, 8))
 
-        self.loader_hint_lbl = ctk.CTkLabel(
+        self.lbl_ldr = ctk.CTkLabel(
             right,
-            text=self._get_loader_hint(self.loader_menu.get()),
+            text=self._ldr_note(self.dd_ldr.get()),
             font=("Consolas", 11),
             text_color="#7fc9a3",
             wraplength=340,
         )
-        self.loader_hint_lbl.pack(pady=(0, 12))
+        self.lbl_ldr.pack(pady=(0, 12))
 
-        self.play_btn = ctk.CTkButton(
+        self.btn_play = ctk.CTkButton(
             right,
-            text="▶  GRAJ TERAZ",
+            text="▶ GRAJ",
             font=("Consolas", 18, "bold"),
             width=344,
             height=52,
@@ -347,278 +355,331 @@ class EmeraldLauncher(ctk.CTk):
             fg_color="#2ecc71",
             text_color="#07120c",
             hover_color="#25b863",
-            command=self._start_launch,
+            command=self._on_play,
         )
-        self.play_btn.pack(pady=(4, 8))
+        self.btn_play.pack(pady=(4, 8))
 
-        self.status_lbl = ctk.CTkLabel(
+        self.lbl_run = ctk.CTkLabel(
             right,
-            text="Gotowy do uruchomienia",
+            text="Gotowy",
             font=("Consolas", 11),
             text_color="#c6d9cf",
             wraplength=344,
         )
-        self.status_lbl.pack(pady=(4, 4))
+        self.lbl_run.pack(pady=(4, 4))
 
-        self.progress = ctk.CTkProgressBar(right, width=344, progress_color="#2ecc71")
-        self.progress.set(0)
-        self.progress.pack(pady=(2, 14))
+        self.prog = ctk.CTkProgressBar(
+            right,
+            width=344,
+            progress_color="#2ecc71",
+        )
+        self.prog.set(0)
+        self.prog.pack(pady=(2, 14))
 
-        cards = ctk.CTkFrame(right, fg_color="transparent")
-        cards.pack(fill="x", padx=28, pady=(4, 12))
+        box_row = ctk.CTkFrame(right, fg_color="transparent")
+        box_row.pack(fill="x", padx=28, pady=(4, 12))
 
-        self.card_ram = self._make_stat_card(cards, f"{self.ram_gb} GB", "PAMIĘĆ RAM")
-        self.card_ram.pack(side="left", expand=True, padx=(0, 5))
+        self.box_ram = self._stat_tile(box_row, f"{self.ram} GB", "RAM")
+        self.box_ram.pack(side="left", expand=True, padx=(0, 5))
 
-        self.card_loader = self._make_stat_card(cards, self.loader_menu.get().upper(), "SILNIK")
-        self.card_loader.pack(side="left", expand=True, padx=5)
+        self.box_ldr = self._stat_tile(
+            box_row,
+            self.dd_ldr.get().upper(),
+            "LOADER",
+        )
+        self.box_ldr.pack(side="left", expand=True, padx=5)
 
-        self.card_mods = self._make_stat_card(cards, f"{self._count_mods()} MODY", "FOLDER MODS")
-        self.card_mods.pack(side="left", expand=True, padx=(5, 0))
+        self.box_mod = self._stat_tile(
+            box_row,
+            f"{self._mod_total()} MODY",
+            "MODS",
+        )
+        self.box_mod.pack(side="left", expand=True, padx=(5, 0))
 
-    def _build_wardrobe_tab(self, parent):
-        box = ctk.CTkFrame(
+    def _page_skin(self, parent):
+        card = ctk.CTkFrame(
             parent,
             fg_color="#0f1b16",
             corner_radius=16,
             border_width=1,
             border_color="#1e3b2e",
         )
-        box.pack(fill="both", expand=True)
+        card.pack(fill="both", expand=True)
 
         ctk.CTkLabel(
-            box,
-            text="PRZEBIERALNIA SKINA (.PNG)",
+            card,
+            text="PRZEBIERALNIA (.PNG)",
             font=("Consolas", 20, "bold"),
             text_color="#2ecc71",
-        ).pack(pady=(22, 6))
+        ).pack(pady=(24, 8))
 
-        ctk.CTkLabel(
-            box,
-            text="Wybierz plik skina 64x64 lub 64x32 PNG. Podgląd postaci na ekranie głównym odświeży się automatycznie.",
-            font=("Consolas", 12),
-            text_color="#9bb8aa",
-        ).pack(pady=(0, 18))
-
-        self.wardrobe_status = ctk.CTkLabel(
-            box,
-            text=f"Aktualny plik: {self.skin_name}",
+        self.lbl_skin_page = ctk.CTkLabel(
+            card,
+            text=f"Wybrany skin: {self.skin_title}",
             font=("Consolas", 14, "bold"),
             text_color="#ffffff",
         )
-        self.wardrobe_status.pack(pady=(8, 16))
+        self.lbl_skin_page.pack(pady=10)
 
         ctk.CTkButton(
-            box,
-            text="Wybierz plik skina (.png)",
+            card,
+            text="Wybierz plik (.png)",
             font=("Consolas", 14, "bold"),
-            width=260,
+            width=240,
             height=44,
             fg_color="#2ecc71",
             text_color="#07120c",
             hover_color="#25b863",
-            command=self._choose_skin,
-        ).pack(pady=8)
+            command=self._on_pick_skin,
+        ).pack(pady=10)
 
-    def _build_mods_tab(self, parent):
-        top_bar = ctk.CTkFrame(
+    def _page_mods(self, parent):
+        top = ctk.CTkFrame(
             parent,
             fg_color="#0f1b16",
             corner_radius=14,
             border_width=1,
             border_color="#1e3b2e",
         )
-        top_bar.pack(fill="x", pady=(0, 12))
+        top.pack(fill="x", pady=(0, 12))
 
         ctk.CTkLabel(
-            top_bar,
-            text="MODRINTH — POBIERANIE MODÓW",
+            top,
+            text="MODRINTH — MODY",
             font=("Consolas", 16, "bold"),
             text_color="#2ecc71",
         ).pack(anchor="w", padx=18, pady=(12, 6))
 
-        search_row = ctk.CTkFrame(top_bar, fg_color="transparent")
-        search_row.pack(fill="x", padx=18, pady=(0, 12))
+        bar = ctk.CTkFrame(top, fg_color="transparent")
+        bar.pack(fill="x", padx=18, pady=(0, 10))
 
-        self.mod_query = ctk.CTkEntry(
-            search_row,
-            placeholder_text="Wpisz nazwę moda (np. Sodium, JEI, Iris, JourneyMap)...",
+        self.ed_mod = ctk.CTkEntry(
+            bar,
+            placeholder_text="Nazwa moda (np. Sodium, JEI, Iris)...",
             font=("Consolas", 13),
             height=38,
             fg_color="#08100d",
             border_color="#234737",
         )
-        self.mod_query.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.ed_mod.pack(side="left", fill="x", expand=True, padx=(0, 10))
 
-        self.mod_search_btn = ctk.CTkButton(
-            search_row,
-            text="Szukaj w Modrinth",
+        self.btn_mod = ctk.CTkButton(
+            bar,
+            text="Szukaj",
             font=("Consolas", 13, "bold"),
-            width=180,
+            width=140,
             height=38,
             fg_color="#2ecc71",
             text_color="#07120c",
             hover_color="#25b863",
-            command=self._search_modrinth_thread,
+            command=self._on_mod_search,
         )
-        self.mod_search_btn.pack(side="right")
+        self.btn_mod.pack(side="right")
 
-        self.mod_info_lbl = ctk.CTkLabel(
-            top_bar,
-            text="Pamiętaj: na Vanilla mody nie działają — wybierz Fabric, Forge lub NeoForge na ekranie Dom.",
+        self.lbl_mod = ctk.CTkLabel(
+            top,
+            text="Na Vanilla mody nie działają — wybierz Fabric, Forge lub NeoForge.",
             font=("Consolas", 11),
             text_color="#f39c12",
         )
-        self.mod_info_lbl.pack(anchor="w", padx=18, pady=(0, 10))
+        self.lbl_mod.pack(anchor="w", padx=18, pady=(0, 10))
 
-        split = ctk.CTkFrame(parent, fg_color="transparent")
-        split.pack(fill="both", expand=True)
+        grid = ctk.CTkFrame(parent, fg_color="transparent")
+        grid.pack(fill="both", expand=True)
 
-        self.mod_results_scroll = ctk.CTkScrollableFrame(
-            split,
+        self.list_hits = ctk.CTkScrollableFrame(
+            grid,
             width=600,
             fg_color="#0f1b16",
             corner_radius=14,
             border_width=1,
             border_color="#1e3b2e",
-            label_text="Wyniki wyszukiwania Modrinth",
-            label_font=("Consolas", 13, "bold"),
+            label_text="Wyniki",
         )
-        self.mod_results_scroll.pack(side="left", fill="both", expand=True, padx=(0, 12))
+        self.list_hits.pack(side="left", fill="both", expand=True, padx=(0, 12))
 
-        self.installed_mods_scroll = ctk.CTkScrollableFrame(
-            split,
+        self.list_mods = ctk.CTkScrollableFrame(
+            grid,
             width=310,
             fg_color="#0f1b16",
             corner_radius=14,
             border_width=1,
             border_color="#1e3b2e",
-            label_text="Zainstalowane w folderze mods",
-            label_font=("Consolas", 13, "bold"),
+            label_text="Folder mods",
         )
-        self.installed_mods_scroll.pack(side="right", fill="both")
+        self.list_mods.pack(side="right", fill="both")
 
-    def _build_servers_tab(self, parent):
-        box = ctk.CTkFrame(
+    def _page_srv(self, parent):
+        card = ctk.CTkFrame(
             parent,
             fg_color="#0f1b16",
             corner_radius=16,
             border_width=1,
             border_color="#1e3b2e",
         )
-        box.pack(fill="both", expand=True)
+        card.pack(fill="both", expand=True)
 
         ctk.CTkLabel(
-            box,
-            text="LISTA SERWERÓW (SERVERS.DAT)",
+            card,
+            text="SERWERY (SERVERS.DAT)",
             font=("Consolas", 20, "bold"),
             text_color="#2ecc71",
-        ).pack(pady=(22, 8))
+        ).pack(pady=(24, 10))
 
-        row = ctk.CTkFrame(box, fg_color="transparent")
+        row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(pady=10)
 
-        self.srv_entry = ctk.CTkEntry(
+        self.ed_srv = ctk.CTkEntry(
             row,
-            placeholder_text="np. mc.hypixel.net lub własne IP...",
+            placeholder_text="Adres IP serwera...",
             font=("Consolas", 13),
-            width=360,
+            width=350,
             height=40,
             fg_color="#08100d",
             border_color="#234737",
         )
-        self.srv_entry.pack(side="left", padx=(0, 10))
+        self.ed_srv.pack(side="left", padx=(0, 10))
 
         ctk.CTkButton(
             row,
-            text="Dodaj do gry",
+            text="Dodaj",
             font=("Consolas", 13, "bold"),
-            width=150,
+            width=140,
             height=40,
             fg_color="#2ecc71",
             text_color="#07120c",
             hover_color="#25b863",
-            command=self._handle_add_server,
+            command=self._on_add_srv,
         ).pack(side="right")
 
-        self.srv_status = ctk.CTkLabel(
-            box,
-            text="Wpisz adres serwera, aby dopisać go bezpośrednio do listy Multiplayer.",
+        self.lbl_srv = ctk.CTkLabel(
+            card,
+            text="Wpisz adres serwera, aby dodać go do listy.",
             font=("Consolas", 12),
             text_color="#9bb8aa",
         )
-        self.srv_status.pack(pady=12)
+        self.lbl_srv.pack(pady=12)
 
-    def _build_settings_tab(self, parent):
-        box = ctk.CTkFrame(
+    def _page_ram(self, parent):
+        card = ctk.CTkFrame(
             parent,
             fg_color="#0f1b16",
             corner_radius=16,
             border_width=1,
             border_color="#1e3b2e",
         )
-        box.pack(fill="both", expand=True)
+        card.pack(fill="both", expand=True)
 
         ctk.CTkLabel(
-            box,
-            text="USTAWIENIA PAMIĘCI I FOLDERÓW",
+            card,
+            text="USTAWIENIA RAM",
             font=("Consolas", 20, "bold"),
             text_color="#2ecc71",
-        ).pack(pady=(22, 12))
+        ).pack(pady=(24, 10))
 
-        self.ram_lbl = ctk.CTkLabel(
-            box,
-            text=f"Przydzielony RAM dla Javy: {self.ram_gb} GB",
+        self.lbl_ram_val = ctk.CTkLabel(
+            card,
+            text=f"RAM: {self.ram} GB",
             font=("Consolas", 15, "bold"),
             text_color="#ffffff",
         )
-        self.ram_lbl.pack(pady=(10, 6))
+        self.lbl_ram_val.pack(pady=8)
 
-        self.ram_slider = ctk.CTkSlider(
-            box,
+        sld = ctk.CTkSlider(
+            card,
             from_=2,
             to=16,
             number_of_steps=14,
-            width=420,
+            width=400,
             progress_color="#2ecc71",
             button_color="#27ae60",
             button_hover_color="#1e8449",
-            command=self._on_ram_slide,
+            command=self._on_ram,
         )
-        self.ram_slider.set(self.ram_gb)
-        self.ram_slider.pack(pady=(4, 14))
+        sld.set(self.ram)
+        sld.pack(pady=10)
 
         ctk.CTkLabel(
-            box,
-            text=f"Katalog gry: {self.mc_dir}",
-            font=("Consolas", 12),
+            card,
+            text=f"Katalog: {self.mc_dir}",
+            font=("Consolas", 11),
             text_color="#8aa899",
-        ).pack(pady=6)
+        ).pack(pady=8)
 
-    def _make_stat_card(self, parent, val_txt: str, label_txt: str):
-        card = ctk.CTkFrame(
+    def _stat_tile(self, parent, top_val: str, sub_lbl: str):
+        box = ctk.CTkFrame(
             parent,
             fg_color="#08100d",
             corner_radius=10,
             border_width=1,
             border_color="#1e3b2e",
         )
-        v = ctk.CTkLabel(card, text=val_txt, font=("Consolas", 11, "bold"), text_color="#2ecc71")
-        v.pack(pady=(6, 0))
-        ctk.CTkLabel(card, text=label_txt, font=("Consolas", 9), text_color="#7b9488").pack(pady=(0, 6))
-        card.val_lbl = v
-        return card
+        lbl_v = ctk.CTkLabel(
+            box,
+            text=top_val,
+            font=("Consolas", 11, "bold"),
+            text_color="#2ecc71",
+        )
+        lbl_v.pack(pady=(6, 0))
+        ctk.CTkLabel(
+            box,
+            text=sub_lbl,
+            font=("Consolas", 9),
+            text_color="#7b9488",
+        ).pack(pady=(0, 6))
+        box.lbl_v = lbl_v
+        return box
 
-    def _get_loader_hint(self, loader: str) -> str:
-        if loader == "Vanilla":
-            return "Tryb Vanilla: czysta gra bez modów (najszybszy start)."
-        return f"Tryb {loader}: automatyczna instalacja loadera + obsługa modów z folderu mods."
+    def _ldr_note(self, ldr: str) -> str:
+        if ldr == "Vanilla":
+            return "Vanilla: czysta gra bez modów."
+        return f"{ldr}: instalacja loadera + mody z mods."
 
-    def _on_loader_change(self, loader: str):
-        self.loader_hint_lbl.configure(text=self._get_loader_hint(loader))
-        self.card_loader.val_lbl.configure(text=loader.upper())
-        self._save_cfg()
+    def _on_ldr(self, ldr: str):
+        self.lbl_ldr.configure(text=self._ldr_note(ldr))
+        self.box_ldr.lbl_v.configure(text=ldr.upper())
+        self._write_cfg()
 
-    def _on_ram_slide(self, raw):
-        self.ram_gb = int(raw)
-        self.ram_lbl.configure(text=f"Przydzielony RAM dla Ja
+    def _on_ram(self, raw):
+        self.ram = int(raw)
+        self.lbl_ram_val.configure(text=f"RAM: {self.ram} GB")
+        self.box_ram.lbl_v.configure(text=f"{self.ram} GB")
+        self._write_cfg()
+
+    def _skin_cols(self):
+        base = ("#d9a066", "#2ecc71", "#198754", "#1b2838")
+        if not Image or not self.skin_img or not os.path.isfile(self.skin_img):
+            return base
+        try:
+            im = Image.open(self.skin_img).convert("RGBA")
+
+            def at(px, py):
+                r, g, b, a = im.getpixel((px, py))
+                return None if a < 128 else f"#{r:02x}{g:02x}{b:02x}"
+
+            return (
+                at(10, 10) or base[0],
+                at(20, 22) or base[1],
+                at(44, 22) or base[2],
+                at(4, 22) or base[3],
+            )
+        except Exception:
+            return base
+
+    def _draw_scene(self):
+        c = self.cvs
+        c.delete("all")
+        c.create_rectangle(0, 0, 480, 140, fill="#07120e", outline="")
+        c.create_rectangle(0, 140, 480, 275, fill="#0b1c15", outline="")
+        c.create_rectangle(0, 275, 480, 410, fill="#11291f", outline="")
+        c.create_line(0, 275, 480, 275, fill="#2ecc71", width=2)
+
+        gem = [86, 130, 114, 158, 114, 222, 86, 250, 58, 222, 58, 158]
+        c.create_polygon(gem, fill="#198754", outline="#2ecc71", width=2)
+
+        face, shirt, arm, leg = self._skin_cols()
+        cx = 265
+
+        c.create_rectangle(cx - 32, 84, cx + 32, 148, fill=face, outline="#07120c", width=2)
+        c.create_rectangle(cx - 32, 84, cx + 32, 100, fill="#3b2718", outline="")
+        c.cr
