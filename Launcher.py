@@ -682,4 +682,37 @@ class EmeraldLauncher(ctk.CTk):
 
         c.create_rectangle(cx - 32, 84, cx + 32, 148, fill=face, outline="#07120c", width=2)
         c.create_rectangle(cx - 32, 84, cx + 32, 100, fill="#3b2718", outline="")
-        c.cr
+        c.create_rectangle(cx - 32, 84, cx + 32, 100, fill="#3b2718", outline="")
+        c.create_rectangle(cx - 20, 114, cx - 8, 124, fill="#ffffff", outline="")
+        c.create_rectangle(cx - 16, 114, cx - 8, 124, fill="#1e3799", outline="")
+        c.create_rectangle(cx + 8, 114, cx + 20, 124, fill="#ffffff", outline="")
+        c.create_rectangle(cx + 8, 114, cx + 16, 124, fill="#1e3799", outline="")
+        c.create_rectangle(cx - 36, 150, cx + 36, 240, fill=shirt, outline="#07120c", width=2)
+        c.create_rectangle(cx - 62, 152, cx - 38, 234, fill=arm, outline="#07120c", width=2)
+        c.create_rectangle(cx + 38, 152, cx + 62, 234, fill=arm, outline="#07120c", width=2)
+        c.create_rectangle(cx - 34, 242, cx - 2, 326, fill=leg, outline="#07120c", width=2)
+        c.create_rectangle(cx + 2, 242, cx + 34, 326, fill=leg, outline="#07120c", width=2)
+
+    def _init_sparks(self):
+        self.sparks.clear()
+        for _ in range(16):
+            sx = random.randint(10, 470)
+            sy = random.randint(10, 390)
+            sz = random.choice([3, 4])
+            spd = random.uniform(0.7, 1.5)
+            dot = self.cvs.create_rectangle(sx, sy, sx + sz, sy + sz, fill="#2ecc71", outline="")
+            self.sparks.append([dot, spd, sz])
+
+    def _step_sparks(self):
+        try:
+            for item in self.sparks:
+                dot, spd, sz = item
+                self.cvs.move(dot, 0, -spd)
+                pos = self.cvs.coords(dot)
+                if pos and pos[1] < 0:
+                    nx = random.randint(10, 470)
+                    self.cvs.coords(dot, nx, 395, nx + sz, 395 + sz)
+        except Exception:
+            pass
+        self.after(65, self._step_sparks)
+        
